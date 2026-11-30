@@ -1,0 +1,99 @@
+<!-- AI-implemented file by OpenAI Codex for GestureForge. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10151c">
+  <meta name="description" content="Play Pulse Range with GestureForge or try its keyboard simulator.">
+  <title>Pulse Range · GestureForge</title>
+  <link rel="stylesheet" href="./assets/styles.css">
+  <script type="module" src="./assets/app.mjs"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell brand-bar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>GestureForge</div>
+      <span class="connection" id="connection" role="status" data-state="ready">Simulator ready</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div class="title-row">
+      <div>
+        <h1>Pulse Range<span aria-hidden="true">.</span></h1>
+        <p>Move across the range and clear targets before time runs out.</p>
+      </div>
+      <button class="button subtle" type="button" id="pause" disabled>Pause round</button>
+    </div>
+
+    <div class="workspace">
+      <section class="range-card" aria-label="Pulse Range game">
+        <dl class="scoreboard">
+          <div><dt>Score</dt><dd id="score">0</dd></div>
+          <div><dt>Targets cleared</dt><dd id="hits">0</dd></div>
+          <div class="time"><dt>Time left</dt><dd id="time">0:45</dd></div>
+        </dl>
+        <div class="stage">
+          <canvas id="arena" width="960" height="530" tabindex="0" aria-label="Target range. Use A and D to move, Space for a light pulse, and Shift for a strong pulse in simulator mode.">
+            This game requires browser canvas support.
+          </canvas>
+          <div class="overlay" id="overlay">
+            <div class="overlay-content">
+              <span class="reticle" aria-hidden="true"><i></i></span>
+              <h2 id="round-title">Ready to play?</h2>
+              <p id="round-description">Line up your pulses as targets approach.</p>
+              <button class="button primary" type="button" id="play">Start round</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="controls" id="sim-controls" aria-label="Simulator controls">
+          <button type="button" data-control="left" aria-label="Move left"><kbd>A</kbd><span>Left</span></button>
+          <button type="button" data-control="right" aria-label="Move right"><kbd>D</kbd><span>Right</span></button>
+          <button type="button" data-control="light" aria-label="Light pulse"><kbd>Space</kbd><span>Light pulse</span></button>
+          <button type="button" data-control="strong" aria-label="Strong pulse"><kbd>Shift</kbd><span>Strong pulse</span></button>
+        </div>
+        <p class="hardware-controls" id="hardware-controls" hidden>Tilt to move. Squeeze gently for a light pulse or firmly for a spread pulse.</p>
+      </section>
+
+      <aside aria-label="Input and calibration" class="side">
+        <section class="panel">
+          <h2>Input source</h2>
+          <div class="switcher" role="group" aria-label="Input source">
+            <button type="button" id="mode-simulator" aria-pressed="true">Simulator</button>
+            <button type="button" id="mode-controller" aria-pressed="false">Controller</button>
+          </div>
+          <p class="source-hint" id="source-hint">Use your keyboard or hold the buttons below the range.</p>
+          <div class="reading">
+            <div><span id="tilt-label">Tilt</span><output id="motion-value">Neutral</output></div>
+            <div class="tilt-track" role="meter" aria-labelledby="tilt-label" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0" id="tilt-meter">
+              <span id="tilt-fill"></span>
+            </div>
+          </div>
+          <div class="reading">
+            <div><span id="pressure-label">Pressure</span><output id="pressure-value">0%</output></div>
+            <div class="pressure-track" role="meter" aria-labelledby="pressure-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="pressure-meter">
+              <span id="pressure-fill"></span>
+            </div>
+            <output id="squeeze-value" class="squeeze">No squeeze</output>
+          </div>
+        </section>
+
+        <section class="panel calibration">
+          <div class="panel-heading">
+            <h2>Calibration</h2>
+            <span class="badge" id="calibration-badge" data-state="ready">Ready</span>
+          </div>
+          <ol class="calibration-steps" id="calibration-steps" aria-label="Calibration progress" hidden></ol>
+          <div class="calibration-text" role="status">
+            <p class="calibration-pose" id="calibration-pose" hidden></p>
+            <p id="calibration-prompt">Practice the five controller poses in simulator mode.</p>
+          </div>
+          <button type="button" class="button calibrate" id="calibrate">Try calibration</button>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

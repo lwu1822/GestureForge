@@ -1,6 +1,10 @@
-# GestureForge Interface 2
+# GestureForge
 
 **AI-implemented file by OpenAI Codex for GestureForge.**
+
+GestureForge has two parts: the Interface 2 gesture recognition firmware module and Pulse Range, a browser game with a Python bridge.
+
+## Interface 2
 
 Interface 2 turns timestamped IMU and pressure samples into independent motion and squeeze states. It runs as plain C++11 and shares the same implementation between the host tests and the Arduino sketch.
 
@@ -80,3 +84,74 @@ The module also compiled and linked in a temporary test sketch targeting `arduin
 ```sh
 arduino-cli compile --fqbn arduino:samd:nano_33_iot firmware/GestureForge
 ```
+
+## Pulse Range game
+
+Pulse Range is a 45-second, browser-based target game. It includes a playable keyboard and touch simulator, a Python UDP-to-WebSocket bridge, live tilt and pressure meters, and guided calibration.
+
+### Play without an Arduino
+
+With Python 3 installed, run this command from the repository root. Open **http://127.0.0.1:8080** and select **Start round** in Simulator mode.
+
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory game
+```
+
+| Simulator input | Controller input | Action |
+| --- | --- | --- |
+| A / left arrow | Tilt left | Move left |
+| D / right arrow | Tilt right | Move right |
+| Release the movement keys | Return to neutral | Stop moving |
+| Space | Light squeeze | Fire a single pulse |
+| Shift | Strong squeeze | Fire a three-way pulse that can break a shield |
+
+On a touchscreen, hold the buttons beneath the range. The teal targets are worth 100 points. The amber targets have a two-hit shield and are worth 200. A fast transition from light to strong gives the strong pulse. A squeeze fires once until the input returns to neutral for at least 100 ms.
+
+Select **Try calibration** to practice all five prompts. The simulator advances through the prompts on a timer; the firmware evaluates real holds in Controller mode.
+
+### Run the bridge
+
+Use Python 3.11 or newer. Stop the static server before using the same HTTP port for the bridge.
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r server/requirements.txt
+python -m server.bridge
+```
+
+On Windows PowerShell, use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` for the first two commands. The bridge serves the game at **http://127.0.0.1:8080** and listens for controller UDP on port **4210**. Open the game from the bridge address and select **Controller**. Use `python -m server.bridge --help` to see the address and port options.
+
+To exercise the hardware path without an Arduino, start the bridge and run the demo controller in a second terminal from the same folder.
+
+```sh
+python3 -m server.demo_controller
+```
+
+The demo sends changing telemetry and answers the browser’s **Calibrate controller** command with the five calibration phases. Its motions are scripted. Stop it with Ctrl+C to test the game's connection timeout.
+
+### Firmware integration
+
+Send a UTF-8 JSON datagram to the computer's LAN IP address on UDP port `4210`. The Arduino and computer should be on the same network. Use the six fields from the packet mapping above and send one packet per fresh sensor sample.
+
+```json
+{"timestamp":10240,"tilt":-0.65,"pressure":0.72,"motion":"LEFT","squeeze":"STRONG","calibrated":true}
+```
+
+- `timestamp` is a 32-bit unsigned millisecond count from `millis()`. The bridge rejects duplicate and out-of-order packets and accepts rollover.
+- `tilt` ranges from −1 to 1. `pressure` ranges from 0 to 1. Motion labels are `NEUTRAL`, `LEFT`, and `RIGHT`. Squeeze labels are `NONE`, `LIGHT`, and `STRONG`.
+- While calibrating, send `calibrated: false`. To drive exact prompts, add `calibration_phase` using the phase name from Interface 2’s `getCalibrationStatus()`. Supported names are `NEUTRAL`, `TILT_LEFT`, `TILT_RIGHT`, `LIGHT_SQUEEZE`, `STRONG_SQUEEZE`, `COMPLETE`, and `FAILED`.
+- On failure, add `calibration_error` with one of `INSUFFICIENT_SAMPLES`, `UNSTABLE_HOLD`, `INVALID_TILT_RANGE`, or `INVALID_PRESSURE_RANGE`. If the board omits phase metadata, the page shows estimates based on the five 2.2-second holds after a browser-initiated calibration. The `calibrated` flag controls whether the round can start.
+
+The calibration command is the UTF-8 JSON datagram `{"command":"CALIBRATE"}`. On receipt, call `initializeCalibration()` and resume streaming telemetry with the updated calibration state. By default, the bridge replies to the IP and source port of the accepted telemetry. If the Arduino listens on a distinct port, pass `--command-port PORT` to the bridge.
+
+The bridge selects the first controller sending valid telemetry. After one second without fresh telemetry, it releases that controller and reports a disconnect. An active Controller-mode round pauses on disconnect and can be resumed after the controller returns calibrated.
+
+### Run the game and bridge tests
+
+```sh
+node --test tests/game.test.mjs
+python -m unittest discover -s tests -p test_bridge.py
+```
+
+The tests cover independent movement and squeeze, attack re-arming, scoring, the round timer, the simulator's calibration stages, packet validation, UDP-to-WebSocket telemetry, the calibration reply, and a controller timeout. The bridge tests open temporary loopback sockets. The actual Arduino firmware and real sensor behavior still need a hardware integration test.

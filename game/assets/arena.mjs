@@ -1,3 +1,6 @@
+const MOVE_DEAD_ZONE = 0.10;
+const MOVE_EXPONENT = 1.3;
+const MAX_MOVE_SPEED = 650;
 // AI-implemented file by OpenAI Codex for GestureForge.
 export const ARENA = { width: 960, height: 530, playerY: 468, duration: 45 };
 
@@ -153,12 +156,54 @@ function updateTargets(round, dt) {
   round.bursts = round.bursts.filter((burst) => burst.time > 0);
 }
 
+function calculateVelocity(input) {
+  // Preserve compatibility with motion-only inputs.
+  const fallback =
+    input.motion === "LEFT" ? -1 :
+    input.motion === "RIGHT" ? 1 : 0;
+
+  const rawTilt = Number.isFinite(input.tilt)
+    ? input.tilt
+    : fallback;
+
+  const tilt = Math.max(-1, Math.min(1, rawTilt));
+  const magnitude = Math.abs(tilt);
+
+  // Ignore minor movements near neutral.
+  if (magnitude <= MOVE_DEAD_ZONE) {
+    return 0;
+  }
+
+  // Rescale the usable tilt range to [0, 1].
+  const normalized =
+    (magnitude - MOVE_DEAD_ZONE) /
+    (1 - MOVE_DEAD_ZONE);
+
+  // Nonlinear response for more precise aiming.
+  const response = Math.pow(
+    normalized,
+    MOVE_EXPONENT
+  );
+
+  return Math.sign(tilt) *
+         MAX_MOVE_SPEED *
+         response;
+}
+
+
 export function advanceRound(round, input, dt, random = Math.random) {
   const step = Math.min(dt, round.remaining);
   if (step <= 0) return;
   round.remaining = Math.max(0, round.remaining - step);
-  const direction = input.motion === "LEFT" ? -1 : input.motion === "RIGHT" ? 1 : 0;
-  round.playerX = Math.max(30, Math.min(ARENA.width - 30, round.playerX + direction * 455 * step));
+  const velocity = calculateVelocity(input);
+
+round.playerX = Math.max(
+    30,
+    Math.min(
+        ARENA.width - 30,
+        round.playerX + velocity * step
+    )
+);
   round.flash = Math.max(0, round.flash - step);
   updateSqueeze(round, input.squeeze, step);
 

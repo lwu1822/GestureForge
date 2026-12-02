@@ -87,7 +87,7 @@ arduino-cli compile --fqbn arduino:samd:nano_33_iot firmware/GestureForge
 
 ## Pulse Range game
 
-Pulse Range is a 45-second, browser-based target game. It includes a playable keyboard and touch simulator, a Python UDP-to-WebSocket bridge, live tilt and pressure meters, and guided calibration.
+Pulse Range is a 45-second, browser-based target game. It includes a playable keyboard/touch simulator, Interface 3 controller input, live tilt/pressure meters, and calibration practice UI. Real controller calibration transactions are not implemented yet.
 
 ### Play without an Arduino
 
@@ -105,9 +105,9 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory game
 | Space | Light squeeze | Fire a single pulse |
 | Shift | Strong squeeze | Fire a three-way pulse that can break a shield |
 
-On a touchscreen, hold the buttons beneath the range. The teal targets are worth 100 points. The amber targets have a two-hit shield and are worth 200. A fast transition from light to strong gives the strong pulse. A squeeze fires once until the input returns to neutral for at least 100 ms.
+On a touchscreen, hold movement buttons and press/release attack buttons beneath the range. Attacks occur only on release. The strongest squeeze reached during a cycle determines the attack, so even a slow light-to-strong-to-light cycle fires exactly one strong attack on full release. Holding or keyboard auto-repeat never fires. Interrupted gestures (focus loss, touch cancellation, pause) are cancelled, not released. The teal targets are worth 100 points; amber targets have a two-hit shield and are worth 200.
 
-Select **Try calibration** to practice all five prompts. The simulator advances through the prompts on a timer; the firmware evaluates real holds in Controller mode.
+Select **Try calibration** to practice the five prompts on a timer. This is explicitly labeled practice, not physical calibration. The real-controller calibration button is disabled until the transaction workflow is implemented.
 
 ### Run the bridge
 
@@ -122,7 +122,9 @@ python -m server.bridge
 
 On Windows PowerShell, use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` for the first two commands. The bridge serves the game at **http://127.0.0.1:8080**, listens for controller UDP on **5005**, and learns the command destination as the accepted controller's IP plus port **5006**. Use `python -m server.bridge --help` for HTTP/UDP address and port overrides.
 
-**Integration checkpoint:** the browser's keyboard/touch Simulator still works unchanged. Controller-mode telemetry and movement use the new snapshots, but the browser still has its old squeeze-based attack timing and does not consume the new discrete attack messages yet. Full release-based gameplay integration is a separate next task. Controller calibration requests return `CALIBRATION_NOT_IMPLEMENTED`; neither backend nor simulator implements calibration transactions yet.
+**Playable controller path:** open the bridge address, select **Controller**, wait for **Controller ready**, and select **Start round**. LEFT/RIGHT move continuously; NEUTRAL stops. Explicit LIGHT/STRONG events fire the existing one-/three-projectile effects. Pressure and squeeze displays are feedback only and never trigger hardware attacks. Starting/resuming briefly synchronizes with the backend to discard inactive-round history. Neither backend nor simulator implements calibration transactions yet.
+
+If the controller disconnects, becomes unready, or changes sessions, the round pauses. It never resumes automatically: wait for ready, then select **Resume round**. Pause, source changes, focus loss, calibration, and round completion clear pending input. **Bridge offline** means the WebSocket is unavailable; **Controller disconnected** means the WebSocket is open but no fresh UDP controller state is available.
 
 ### Simulated Arduino (no hardware)
 
@@ -131,6 +133,8 @@ With the bridge running, activate the same virtual environment in a second termi
 ```sh
 python -m server.demo_controller --calibrated
 ```
+
+Open **http://127.0.0.1:8080**, select **Controller**, then start the round. This fixture plays scripted gestures, not human-directed controls. Use browser **Simulator** for independent keyboard/touch play, including when no backend is running.
 
 The fixture binds local UDP **5006**, sends complete Interface 3 state to **127.0.0.1:5005** at approximately **25 Hz**, and repeats a four-second movement/squeeze script. A light squeeze releases near 0.8 s. A light-to-strong-to-light squeeze releases near 2.8 s and increments only `strong_count`. Counters increment on release, not while held.
 
@@ -177,20 +181,36 @@ Connect to `/ws` on the bridge's HTTP origin. These are internal application mes
 **Latest state:** a new client immediately receives a snapshot. `sample` contains the validated Interface 3 state unchanged. `ready` means connected with `sample.calibrated=true`; it is not proof of a backend-managed FINISH transaction yet.
 
 ```json
-{"type":"controller","connected":true,"ready":true,"status":"ready","session_id":"a42f912b","sample":{"type":"state","version":1,"session_id":"a42f912b","seq":105,"timestamp_ms":4200,"tilt":-0.65,"pressure":0.72,"motion":"LEFT","squeeze":"STRONG","light_count":3,"strong_count":1,"calibrated":true}}
+{"type":"controller","connected":true,"ready":true,"status":"ready","session_id":"a42f912b","input_epoch":1,"sample":{"type":"state","version":1,"session_id":"a42f912b","seq":105,"timestamp_ms":4200,"tilt":-0.65,"pressure":0.72,"motion":"LEFT","squeeze":"STRONG","light_count":3,"strong_count":1,"calibrated":true}}
 ```
 
 `status` is `ready`, `uncalibrated` (also covers sensor faults), or `disconnected`. While disconnected, `sample` is null and `ready` is false. `session_id` is null before first contact and retains the last active session after timeout:
 
 ```json
-{"type":"controller","connected":false,"ready":false,"status":"disconnected","session_id":"a42f912b","sample":null}
+{"type":"controller","connected":false,"ready":false,"status":"disconnected","session_id":"a42f912b","input_epoch":2,"sample":null}
 ```
 
 **Discrete attacks:** one message per completed event. `counter` identifies that individual event's cumulative counter value, including rollover. Multiple recovered increments have the same accepting state `seq` but distinct counter values.
 
 ```json
-{"type":"attack","session_id":"a42f912b","seq":106,"attack":"LIGHT","counter":4}
+{"type":"attack","session_id":"a42f912b","seq":106,"attack":"LIGHT","counter":4,"input_epoch":1}
 ```
+
+**Input boundaries (Task 3 additive internal fields):** `input_epoch` is a backend-process-local generation, initially zero. It advances on first contact/recovery, session change, calibrated/unready transitions, disconnection, and implausible-counter resynchronization. State coalescing may hide an entire unready/ready cycle; the epoch still changes. Browser attacks must match both session and epoch. Epochs are not Arduino fields and do not change Joyce's wire contract.
+
+**Start/resume barrier:** before activating a controller round, the browser sends:
+
+```json
+{"type":"input_sync","request_id":1}
+```
+
+The backend deliberately discards this client's pending attack FIFO entries from inactive gameplay, leaves other clients untouched, and enqueues this response in the discrete FIFO:
+
+```json
+{"type":"input_sync","request_id":1,"controller":{"type":"controller","connected":true,"ready":true,"status":"ready","session_id":"a42f912b","input_epoch":1,"sample":{"type":"state","version":1,"session_id":"a42f912b","seq":105,"timestamp_ms":4200,"tilt":-0.65,"pressure":0.72,"motion":"LEFT","squeeze":"STRONG","light_count":3,"strong_count":1,"calibrated":true}}}
+```
+
+Request IDs are positive uint32. The browser waits for its matching response, verifies the current ready session/epoch, and uses the barrier snapshot's counters as its cutoff. It does not use a newer coalesced snapshot's counters, which could suppress legitimate FIFO events. In-flight pre-barrier messages precede the response and are ignored while inactive; post-barrier events follow it. A paused/cancelled request or stale/mismatched reply cannot start a round. The barrier is an input handoff, not a calibration transaction.
 
 **Calibration responses:** validated ACK or terminal messages are wrapped without treating them as state. Terminal `ERROR` does not change readiness by itself yet because no command transaction has been correlated; authoritative state must remain uncalibrated after a failure.
 
@@ -205,11 +225,13 @@ The existing browser request `{"type":"calibrate"}` currently returns:
 {"type":"calibration","sent":false,"reason":"CALIBRATION_NOT_IMPLEMENTED"}
 ```
 
-**Buffering:** each connection has one coalesced state slot and a FIFO capped at 128 discrete messages (attacks, calibration responses, and local calibration notices). State is sent first when available; FIFO ordering is preserved among discrete messages. An attack may refer to an earlier state than the latest snapshot, so do not discard it solely because its `seq` is older. Future browser integration must queue individual attacks between animation frames and gate playback by active session, readiness, and round/pause state.
+**Buffering:** each connection has one coalesced state slot and a FIFO capped at 128 discrete messages (attacks, calibration responses, sync replies, and local calibration notices). State is sent first when available; FIFO ordering is preserved among discrete messages. An attack may refer to an earlier state than the latest snapshot, so it is not discarded solely because its `seq` is older. The browser queues up to 128 individual attacks between animation frames, deduplicates by modular per-strength counter, and gates playback by session, epoch, readiness, and active round.
+
+Browser overflow or input waiting at least 250 ms for an animation frame clears the queue and explicitly pauses with an explanation; it never silently drops a burst and keeps playing. Resume establishes a new barrier. Browser controller freshness also expires at 250 ms; ACKs, sync replies, and duplicate snapshots do not refresh it. Simulator inputs share the same projectile function and bounded queue, but work without a WebSocket or backend.
 
 On overflow, the connection closes with WebSocket code **1013**, rather than silently dropping an event and continuing. A blocked write times out after 2 s with the same close policy. One slow client does not block other clients or UDP processing. Delivery is ordered within a healthy connection, not durable across disconnects: reconnecting clients receive only the latest snapshot and future events, never historical attacks. Already queued events describe when they were accepted; disconnected/not-ready status is not permission to replay them during recovery.
 
-### Watch the backend without updating the browser
+### Watch backend messages directly
 
 In a third terminal with the virtual environment active, run this client. Start the simulated controller after it connects to observe a full cycle:
 
@@ -248,4 +270,33 @@ To run only the simulator tests and real UDP/WebSocket loopback scenario:
 python -m unittest discover -s tests -p test_demo_controller.py -v
 ```
 
-The loopback test starts the real simulator in a subprocess, sends UDP through the backend to a WebSocket client, and exercises loss, duplicates, reordering, a transmission pause/recovery, session restart, and a delayed retired-session packet. It uses temporary loopback ports and takes about six seconds. Backend tests also cover counter/sequence rollover, baselines, oversized UDP datagrams, invalid traffic during timeout, and explicit WebSocket overflow closure. JavaScript tests still verify the unchanged browser mechanics, not the new release-event integration. Actual Arduino firmware, Wi-Fi routing, and real sensor behavior still need hardware testing.
+The loopback test starts the real simulator in a subprocess, sends UDP through the backend to a WebSocket client, and exercises loss, duplicates, reordering, a transmission pause/recovery, session restart, and a delayed retired-session packet. It uses temporary loopback ports and takes about six seconds. Backend tests also cover counter/sequence rollover, baselines, oversized datagrams, invalid traffic during timeout, epochs, synchronization, and explicit WebSocket overflow closure. JavaScript tests cover release timing, peak strength, event queues, readiness/session changes, freshness, scoring, and projectiles.
+
+### Optional real-browser end-to-end test
+
+`tests/browser_e2e.mjs` uses Node 22 built-ins and an existing Chrome/Chromium DevTools endpoint; it adds no package dependency. Keep the backend running on HTTP 8080 / UDP 5005. Do **not** run another simulator: the test starts finite-lived fixtures itself, using local port 5006. It checks actual keyboard/touch DOM events, Canvas projectile creation, normal controller play, inactive-event suppression, fault recovery, mobile layout, and uncaught browser exceptions.
+
+With a local Chrome/Chromium already launched using `--headless=new --remote-debugging-port=9222` and a separate temporary `--user-data-dir`, run:
+
+```sh
+node tests/browser_e2e.mjs http://127.0.0.1:8080 http://127.0.0.1:9222
+```
+
+For this WSL setup, Windows Chrome and Node can be used without installing Linux browser tooling. Start Chrome in another WSL terminal:
+
+```sh
+"/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" \
+  --headless=new --disable-gpu --no-first-run --no-default-browser-check \
+  --remote-debugging-port=9223 \
+  --user-data-dir="C:\Users\me\AppData\Local\Temp\gestureforge-browser-test"
+```
+
+Then run (backend active, simulator stopped):
+
+```sh
+"/mnt/c/Program Files/nodejs/node.exe" \
+  "$(wslpath -w "$PWD/tests/browser_e2e.mjs")" \
+  http://127.0.0.1:8080 http://127.0.0.1:9223 "$PWD"
+```
+
+The Windows driver invokes the Python fixtures through the default WSL distribution. An optional fifth argument is a screenshot output path. This is an optional smoke test, not a requirement for ordinary play or the unit suites. Actual Arduino firmware, Wi-Fi routing, vibration/LED feedback, and sensor ergonomics still require hardware testing. Directional dodge-attacks remain intentionally unimplemented.

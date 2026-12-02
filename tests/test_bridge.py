@@ -248,6 +248,33 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(states[0]["sample"]["seq"], 2)
         self.assertEqual(len([message for message in messages if message["type"] == "attack"]), 6)
 
+    async def test_input_epochs_expose_readiness_transitions_hidden_by_coalescing(self):
+        self.send()
+        self.send(1, light_count=1)
+        self.send(2, calibrated=False, light_count=1)
+        epoch = self.bridge.input_epoch
+        self.send(3, calibrated=False, light_count=1)
+        self.assertEqual(self.bridge.input_epoch, epoch)
+        self.send(4, light_count=1)
+        messages = await self.updates()
+        self.assertEqual(messages[0]["input_epoch"], 3)
+        self.assertEqual(messages[1]["input_epoch"], 1)
+        self.assertEqual(messages[1]["type"], "attack")
+
+    async def test_timeout_counter_resync_and_session_change_advance_input_epoch(self):
+        self.send()
+        self.assertEqual(self.bridge.input_epoch, 1)
+        with self.assertLogs("server.bridge", level="WARNING"):
+            self.send(1, light_count=11)
+        self.assertEqual(self.bridge.input_epoch, 2)
+        self.now += 0.251
+        self.assertFalse(self.bridge.snapshot()["ready"])
+        self.assertEqual(self.bridge.input_epoch, 3)
+        self.send(2, light_count=11)
+        self.assertEqual(self.bridge.input_epoch, 4)
+        self.send(session_id="boot-b")
+        self.assertEqual(self.bridge.input_epoch, 5)
+
     async def test_new_subscriber_gets_no_historical_events(self):
         self.send()
         self.send(1, light_count=3)
@@ -304,8 +331,28 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         attack = await self.message()
         self.assertEqual(attack, {
             "type": "attack", "session_id": "boot-a", "seq": 1,
-            "attack": "LIGHT", "counter": 1,
+            "attack": "LIGHT", "counter": 1, "input_epoch": 1,
         })
+
+    async def test_input_sync_barrier_discards_inactive_history_for_only_this_client(self):
+        bridge = self.app[BRIDGE]
+        other = bridge.subscribe()
+        bridge.datagram_received(wire(), self.board.getsockname())
+        bridge.datagram_received(wire(1, light_count=3), self.board.getsockname())
+        await self.ws.send_json({"type": "input_sync", "request_id": 7})
+        messages = []
+        while True:
+            message = await self.message()
+            messages.append(message)
+            if message["type"] == "input_sync":
+                break
+        barrier = messages[-1]
+        self.assertEqual(barrier["request_id"], 7)
+        self.assertEqual(barrier["controller"]["sample"]["light_count"], 3)
+        self.assertEqual(len(other.events), 3)
+        bridge.datagram_received(wire(2, light_count=4), self.board.getsockname())
+        self.assertEqual((await self.message())["type"], "controller")
+        self.assertEqual((await self.message())["counter"], 4)
 
     async def test_calibration_request_does_not_send_the_obsolete_wire_command(self):
         await self.ws.send_json({"type": "calibrate"})

@@ -1,15 +1,8 @@
 // AI-implemented file by OpenAI Codex for GestureForge.
 export const ARENA = { width: 960, height: 530, playerY: 468, duration: 45 };
 
-const NORMAL_DELAY = 0.12;
-const RELEASE_TIME = 0.1;
-
-export function resetSqueeze(round) {
-  round.squeeze = { armed: false, released: 0, lightFor: 0 };
-}
-
 export function createRound() {
-  const round = {
+  return {
     playerX: ARENA.width / 2,
     remaining: ARENA.duration,
     score: 0,
@@ -23,11 +16,11 @@ export function createRound() {
     bursts: [],
     flash: 0,
   };
-  resetSqueeze(round);
-  return round;
 }
 
-function fire(round, strong) {
+export function fireAttack(round, action) {
+  if (round.remaining <= 0 || !["LIGHT", "STRONG"].includes(action?.attack)) return false;
+  const strong = action.attack === "STRONG";
   for (const direction of strong ? [-1, 0, 1] : [0]) {
     round.pulses.push({
       x: round.playerX, y: ARENA.playerY - 25, vx: direction * 390, power: strong ? 2 : 1,
@@ -35,30 +28,7 @@ function fire(round, strong) {
   }
   round.attacks += 1;
   round.flash = 0.18;
-  resetSqueeze(round);
-}
-
-function updateSqueeze(round, squeeze, dt) {
-  const trigger = round.squeeze;
-  if (squeeze === "NONE") {
-    if (trigger.armed && trigger.lightFor > 0) {
-      fire(round, false);
-      return;
-    }
-    trigger.released += dt;
-    trigger.lightFor = 0;
-    if (trigger.released >= RELEASE_TIME) trigger.armed = true;
-    return;
-  }
-  trigger.released = 0;
-  if (!trigger.armed) return;
-
-  if (squeeze === "STRONG") {
-    fire(round, true);
-  } else if (squeeze === "LIGHT") {
-    trigger.lightFor += dt;
-    if (trigger.lightFor >= NORMAL_DELAY) fire(round, false);
-  }
+  return true;
 }
 
 function spawnTarget(round, random, difficulty) {
@@ -112,7 +82,6 @@ export function advanceRound(round, input, dt, random = Math.random) {
   const direction = input.motion === "LEFT" ? -1 : input.motion === "RIGHT" ? 1 : 0;
   round.playerX = Math.max(30, Math.min(ARENA.width - 30, round.playerX + direction * 455 * step));
   round.flash = Math.max(0, round.flash - step);
-  updateSqueeze(round, input.squeeze, step);
 
   const difficulty = 1 - round.remaining / ARENA.duration;
   round.nextTarget -= step;

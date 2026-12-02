@@ -47,6 +47,9 @@ class BrowserInbox:
             self.events.append(message)
         self.wakeup.set()
 
+    def discard_attacks(self):
+        self.events = deque(message for message in self.events if message["type"] != "attack")
+
     async def get(self):
         while True:
             if self.overflow:
@@ -78,6 +81,7 @@ class ControllerBridge(asyncio.DatagramProtocol):
         self.last_seq = None
         self.last_state_at = None
         self.baselines = None
+        self.input_epoch = 0
         self.sample = None
         self.expiry = None
         self.subscribers = set()
@@ -120,10 +124,15 @@ class ControllerBridge(asyncio.DatagramProtocol):
             or not self.sample["calibrated"] or not sample["calibrated"]
         )
         counters = (sample["light_count"], sample["strong_count"])
+        boundary = (
+            changed_session or self.sample is None
+            or self.sample["calibrated"] != sample["calibrated"]
+        )
         attacks = []
         if not rebaseline:
             deltas = tuple((new - old) & UINT32_MAX for new, old in zip(counters, self.baselines))
             if any(delta > MAX_COUNTER_JUMP for delta in deltas):
+                boundary = True
                 LOG.warning("Resynchronizing implausible attack counters in session %s", session)
             else:
                 for kind, baseline, delta in zip(("LIGHT", "STRONG"), self.baselines, deltas):
@@ -133,6 +142,8 @@ class ControllerBridge(asyncio.DatagramProtocol):
                             "attack": kind, "counter": (baseline + increment) & UINT32_MAX,
                         })
 
+        if boundary:
+            self.input_epoch += 1
         if changed_session:
             if self.session_id is not None:
                 self.retired_sessions.add(self.session_id)
@@ -147,7 +158,7 @@ class ControllerBridge(asyncio.DatagramProtocol):
         self.expiry = asyncio.get_running_loop().call_later(self.stale_after, self.on_expiry)
         self.publish()
         for attack in attacks:
-            self.publish_event(attack)
+            self.publish_event(attack | {"input_epoch": self.input_epoch})
 
     def check_freshness(self, now):
         if self.sample is not None and now - self.last_state_at >= self.stale_after:
@@ -169,6 +180,7 @@ class ControllerBridge(asyncio.DatagramProtocol):
         self.baselines = None
         # Keep session/sequence history so a duplicate cannot reconnect the board.
         if was_connected:
+            self.input_epoch += 1
             self.publish()
 
     @property
@@ -184,6 +196,7 @@ class ControllerBridge(asyncio.DatagramProtocol):
             "type": "controller", "connected": connected, "ready": ready,
             "status": "ready" if ready else "uncalibrated" if connected else "disconnected",
             "session_id": self.session_id, "sample": self.sample,
+            "input_epoch": self.input_epoch,
         }
 
     def publish(self):
@@ -240,7 +253,21 @@ async def websocket(request):
                 command = json.loads(message.data)
             except (ValueError, RecursionError):
                 continue
-            if isinstance(command, dict) and command.get("type") == "calibrate":
+            if not isinstance(command, dict):
+                continue
+            if (
+                command.get("type") == "input_sync"
+                and type(command.get("request_id")) is int
+                and 0 < command["request_id"] <= UINT32_MAX
+            ):
+                # This FIFO barrier separates inactive-round history from new
+                # input, even if a newer coalesced state overtakes older attacks.
+                inbox.discard_attacks()
+                inbox.put_event({
+                    "type": "input_sync", "request_id": command["request_id"],
+                    "controller": bridge.snapshot(),
+                })
+            elif command.get("type") == "calibrate":
                 inbox.put_event({
                     "type": "calibration", "sent": False,
                     "reason": "CALIBRATION_NOT_IMPLEMENTED",

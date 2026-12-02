@@ -55,8 +55,20 @@ void serviceNetwork(uint32_t now) {
     if (!attempted || now - lastPoll >= GF::wifiPollMs) {
         lastPoll = now;
         const int status = WiFi.status();
-        if (status != WL_CONNECTED) disconnectSocket();
-        if (!online && (!attempted || now - lastAttempt >= GF::wifiRetryMs)) {
+        if (status != WL_CONNECTED) {
+    if (online) {
+        Serial.print("NETWORK: WiFi association lost, status=");
+        Serial.println(status);
+    }
+    disconnectSocket();
+}
+        const uint32_t retryInterval =
+    (status == WL_CONNECTED)
+        ? 1000u
+        : GF::wifiRetryMs;
+
+if (!online && (!attempted ||
+    now - lastAttempt >= retryInterval)) {
             attempted = true; lastAttempt = now;
             if (status == WL_NO_MODULE) { Serial.println("WiFi module unavailable"); return; }
             // Association is synchronous; retries are timeboxed and spaced out.
@@ -134,7 +146,13 @@ bool sendState(uint32_t timestamp, const GestureResult& result, bool calibrated,
         const int sent = udp.endPacket();
         ok = written == n && sent == 1;
     }
-    if (ok) failures = 0;
-    else if (++failures >= 3) disconnectSocket();
+    if (ok) {
+    failures = 0;
+} else if (++failures >= 3) {
+    Serial.println(
+        "NETWORK: consecutive UDP failures; reopening socket"
+    );
+    disconnectSocket();
+}
     return ok;
 }

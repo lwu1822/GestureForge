@@ -79,7 +79,7 @@ void trackRawReleaseReference(const SensorData& data) {
         phaseClockStarted = true; trackedPhase = phase; phaseStarted = now;
     }
     const uint32_t elapsed = now - phaseStarted;
-    if (elapsed < 1200 || elapsed >= 2200) return;
+    if (elapsed < 3000 || elapsed >= 4500) return;
     const float a2 = data.ax*data.ax + data.ay*data.ay + data.az*data.az;
     const float g2 = data.gx*data.gx + data.gy*data.gy + data.gz*data.gz;
     if (!(a2 >= 0.64f && a2 <= 1.44f && g2 <= 400.0f)) return;

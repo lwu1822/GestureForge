@@ -6,14 +6,15 @@
 
 namespace {
 
-constexpr uint32_t settleMs = 1200;
-constexpr uint32_t captureMs = 1000;
+constexpr uint32_t settleMs = 3000;
+constexpr uint32_t captureMs = 1500;
 constexpr uint32_t minCaptureSpanMs = 750;
 constexpr uint32_t maxCaptureGapMs = 150;
 constexpr uint32_t minCaptureSamples = 12;
 constexpr float maxHoldRotation = 20.0f;  // degrees per second
 constexpr float maxTiltDeviation = 3.0f;  // degrees
 constexpr float maxPressureDeviation = 0.035f;
+constexpr float maxSqueezeDeviation = 0.060f;
 constexpr float minTiltSeparation = 8.0f;  // degrees from neutral
 constexpr float minPressureSeparation = 0.04f;
 constexpr float radiansToDegrees = 57.2957795f;
@@ -24,7 +25,8 @@ constexpr uint32_t debounceMs = 60;
 constexpr float filterTimeConstantMs = 35.0f;
 constexpr float motionEnter = 0.50f;
 constexpr float motionExit = 0.35f;
-constexpr float squeezeEnter = 0.50f;  // Fraction of the gap between two levels.
+constexpr float lightSqueezeEnter = 0.40f;
+constexpr float strongSqueezeEnter = 0.60f; // Fraction of the gap between two levels.
 constexpr float squeezeExit = 0.35f;
 
 struct SampleClock {
@@ -169,15 +171,19 @@ void failCalibration(CalibrationError error) {
     calibration.status = {CalibrationPhase::FAILED, error};
 }
 
-bool captureIsStable(CalibrationPhase phase, const PoseCapture& capture) {
+bool captureIsStable(CalibrationPhase phase,
+                     const PoseCapture& capture) {
     if (phase == CalibrationPhase::NEUTRAL) {
         return !capture.tilt.spreadExceeds(maxTiltDeviation) &&
                !capture.pressure.spreadExceeds(maxPressureDeviation);
     }
-    if (phase == CalibrationPhase::TILT_LEFT || phase == CalibrationPhase::TILT_RIGHT) {
+
+    if (phase == CalibrationPhase::TILT_LEFT ||
+        phase == CalibrationPhase::TILT_RIGHT) {
         return !capture.tilt.spreadExceeds(maxTiltDeviation);
     }
-    return !capture.pressure.spreadExceeds(maxPressureDeviation);
+
+    return !capture.pressure.spreadExceeds(maxSqueezeDeviation);
 }
 
 void finishPhase() {
@@ -244,16 +250,23 @@ Motion classifyMotion(float tilt, Motion previous) {
     return Motion::NEUTRAL;
 }
 
-Squeeze classifySqueeze(float pressure, float lightLevel, Squeeze previous) {
+Squeeze classifySqueeze(float pressure,
+                        float lightLevel,
+                        Squeeze previous) {
     const float strongGap = 1.0f - lightLevel;
-    if (pressure >= lightLevel + strongGap * squeezeEnter ||
-        (previous == Squeeze::STRONG && pressure > lightLevel + strongGap * squeezeExit)) {
+
+    if (pressure >= lightLevel + strongGap * strongSqueezeEnter ||
+        (previous == Squeeze::STRONG &&
+         pressure > lightLevel + strongGap * squeezeExit)) {
         return Squeeze::STRONG;
     }
-    if (pressure >= lightLevel * squeezeEnter ||
-        (previous != Squeeze::NONE && pressure > lightLevel * squeezeExit)) {
+
+    if (pressure >= lightLevel * lightSqueezeEnter ||
+        (previous != Squeeze::NONE &&
+         pressure > lightLevel * squeezeExit)) {
         return Squeeze::LIGHT;
     }
+
     return Squeeze::NONE;
 }
 

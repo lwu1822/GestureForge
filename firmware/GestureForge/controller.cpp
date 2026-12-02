@@ -7,6 +7,7 @@
 #include "controller_logic.h"
 #include "feedback.h"
 #include "network.h"
+#include <WiFiNINA.h>
 
 namespace {
 enum class Mode { WAITING, CALIBRATING, COMPLETE, FAILED };
@@ -14,7 +15,10 @@ Mode mode = Mode::WAITING;
 ReleaseGate gate;
 bool imuReady = false, haveSample = false, csv = false, wasOnline = false;
 bool phaseClockStarted = false, gameReady = false, stale = false;
-bool feedbackTest = false;
+bool feedbackTest = false, hapticTest = false;
+uint8_t hapticTestStep = 0;
+Motion previousMotion = Motion::NEUTRAL;
+bool combinedSqueeze = false;
 uint32_t testStarted = 0;
 uint32_t lastAttempt = 0, lastFresh = 0, lastDiagnostic = 0, lastImuRetry = 0, phaseStarted = 0;
 CalibrationPhase trackedPhase = CalibrationPhase::NEUTRAL;
@@ -53,6 +57,7 @@ const char* statusPhase() {
 }
 void inhibit() {
     gate.reset(); result = GestureResult{}; gameReady = false; stopFeedback();
+    previousMotion = Motion::NEUTRAL; combinedSqueeze = false;
 }
 void failCalibration(const char* why) {
     mode = Mode::FAILED; failure = why; inhibit();
@@ -114,10 +119,25 @@ void processSample(const SensorData& data) {
         result = recognizeGesture(data);
         const auto gated = gate.update(now, data.pressure <= releaseThreshold, result.squeeze);
         result.squeeze = gated.held;
+        const bool wasReady = gameReady;
         if (gated.ready && !gameReady && !csv) Serial.println("Controller ready");
         gameReady = gated.ready;
-        if (gated.completed != Squeeze::NONE && gameReady && networkReady() && !csv)
-            pulseFeedback(now, gated.completed);
+        if (gameReady && networkReady() && !csv) {
+            if (gated.held == Squeeze::STRONG && result.motion != Motion::NEUTRAL)
+                combinedSqueeze = true;
+            if (gated.completed != Squeeze::NONE) {
+                if (gated.completed == Squeeze::STRONG &&
+                    (combinedSqueeze || result.motion != Motion::NEUTRAL))
+                    playHaptic(now, HapticPattern::COMBINED);
+                else pulseFeedback(now, gated.completed);
+                combinedSqueeze = false;
+            } else if (wasReady && previousMotion == Motion::NEUTRAL &&
+                       result.motion != Motion::NEUTRAL && gated.held == Squeeze::NONE) {
+                playHaptic(now, HapticPattern::MOVEMENT);
+            }
+            if (gated.held == Squeeze::NONE) combinedSqueeze = false;
+        } else combinedSqueeze = false;
+        previousMotion = result.motion;
     }
     if (csv && Serial && Serial.availableForWrite() >= 64) {
         Serial.print(data.timestamp); Serial.print(',');
@@ -146,14 +166,19 @@ void serialCommands() {
             inhibit(); initializeCalibration(); mode = Mode::WAITING; failure = nullptr;
         } else if (c == 'T' || c == 't') {
             if (csv) continue; // leave diagnostic recording first
-            // Explicit offline feedback test. Pause gameplay and suppress network
-            // work while the short test pulse is active. Motor remains off unless
-            // enabled in config.h after the circuit has been verified.
+            // RGB-only offline test; no motor activation.
             if (mode == Mode::CALIBRATING) failCalibration("INSUFFICIENT_SAMPLES");
             inhibit();
             if (!csv) Serial.println("Feedback test: red, yellow, green, blue, off; gameplay inhibited");
             testStarted = millis(); feedbackTest = true;
-            pulseFeedback(testStarted, Squeeze::LIGHT);
+            return;
+        } else if (c == 'H' || c == 'h') {
+            if (csv) continue;
+            if (!hapticReady()) { Serial.print("HAPTIC="); Serial.println(hapticStatus()); continue; }
+            if (mode == Mode::CALIBRATING) failCalibration("INSUFFICIENT_SAMPLES");
+            inhibit();
+            Serial.println("Haptic test: movement, light, strong, combined; gameplay inhibited");
+            hapticTestStep = 0; testStarted = millis(); hapticTest = true;
             return;
         } else if (c == 'D' || c == 'd') {
             csv = !csv; inhibit();
@@ -167,6 +192,14 @@ void diagnostic(uint32_t now) {
     lastDiagnostic = now;
     Serial.print("IMU="); Serial.print(imuReady ? (stale ? "STALE" : "OK") : "FAIL");
     Serial.print(" WiFi="); Serial.print(networkReady() ? "OK" : "OFF");
+
+    // Serial.print(" WiFiStatus=");
+    // Serial.print((int)WiFi.status());
+
+    // Serial.print(" LocalIP=");
+    // Serial.print(WiFi.localIP());
+
+    Serial.print(" HAPTIC="); Serial.print(hapticStatus());
     Serial.print(" ADC="); Serial.print(lastRawPressure());
     Serial.print(" FSR="); Serial.print(sample.pressure, 3);
     Serial.print(" ax="); Serial.print(sample.ax, 3);
@@ -181,10 +214,28 @@ void controllerSetup() {
     Serial.begin(115200);
     initializeFeedback(); initializeCalibration();
     imuReady = initializeSensors(); initializeNetwork();
-    Serial.println("GestureForge: C=calibrate, X=cancel, D=toggle CSV, T=feedback test");
+    Serial.println("GestureForge: C=calibrate, X=cancel, D=toggle CSV, T=RGB test, H=haptic test");
 }
 void controllerLoop() {
     uint32_t now = millis();
+    if (hapticTest) {
+        // Offline diagnostic only. Each ROM effect ends without further commands.
+        serviceHaptic(now);
+        const uint32_t elapsed = now - testStarted;
+        if (!hapticReady() || elapsed >= GF::hapticTestMs) {
+            stopFeedback(); hapticTest = false; inhibit();
+            Serial.print("Haptic test ended; HAPTIC="); Serial.println(hapticStatus());
+            return;
+        }
+        if (hapticTestStep < 4 && elapsed >= 1000u * hapticTestStep) {
+            const HapticPattern patterns[] = {HapticPattern::MOVEMENT, HapticPattern::LIGHT,
+                HapticPattern::STRONG, HapticPattern::COMBINED};
+            const char* names[] = {"MOVEMENT", "LIGHT", "STRONG", "COMBINED"};
+            Serial.println(names[hapticTestStep]);
+            playHaptic(now, patterns[hapticTestStep++]);
+        }
+        return;
+    }
     if (feedbackTest) {
         // Avoid network/IMU/serial work during the manual feedback test.
         const uint32_t elapsed = now - testStarted;
@@ -195,7 +246,7 @@ void controllerLoop() {
         return;
     }
     serialCommands();
-    if (feedbackTest) return;
+    if (feedbackTest || hapticTest) return;
     if (!imuReady && now - lastImuRetry >= 2000) {
         lastImuRetry = now; imuReady = initializeSensors();
     }

@@ -10,11 +10,14 @@
 #    include "secrets.h"
 #  endif
 #endif
-#ifndef GF_WIFI_SSID
-#define GF_WIFI_SSID ""
-#define GF_WIFI_PASSWORD ""
-#define GF_SERVER_IP 0, 0, 0, 0
+#if !defined(GF_WIFI_SSID) || \
+    !defined(GF_WIFI_PASSWORD) || \
+    !defined(GF_SERVER_IP)
+#error "Missing WiFi configuration in secrets.h"
 #endif
+
+static_assert(sizeof(GF_WIFI_SSID) > 1,
+              "WiFi SSID cannot be empty");
 namespace {
 const char ssid[] = GF_WIFI_SSID;
 const char password[] = GF_WIFI_PASSWORD;
@@ -58,9 +61,30 @@ void serviceNetwork(uint32_t now) {
             if (status == WL_NO_MODULE) { Serial.println("WiFi module unavailable"); return; }
             // Association is synchronous; retries are timeboxed and spaced out.
             if (status != WL_CONNECTED) {
-                Serial.println("Connecting WiFi...");
-                if (!password[0]) WiFi.begin(ssid); else WiFi.begin(ssid, password);
-            }
+    Serial.print("Connecting to SSID: ");
+    Serial.println(ssid);
+
+    uint32_t started = millis();
+
+    int result;
+    if (!password[0]) {
+        result = WiFi.begin(ssid);
+    } else {
+        result = WiFi.begin(ssid, password);
+    }
+
+    Serial.print("WiFi.begin returned: ");
+    Serial.println(result);
+
+    Serial.print("Connection attempt duration (ms): ");
+    Serial.println(millis() - started);
+
+    Serial.print("Current WiFi status: ");
+    Serial.println((int)WiFi.status());
+
+    Serial.print("Arduino IP: ");
+    Serial.println(WiFi.localIP());
+}
             if (WiFi.status() == WL_CONNECTED && udp.begin(GF::localPort)) {
                 online = true; failures = 0;
                 Serial.print("WiFi connected, Arduino IP: "); Serial.println(WiFi.localIP());

@@ -16,3 +16,19 @@ build/
 
 # macOS
 .DS_Store
+
+# virtual environment
+.venv-gf/
+
+# # Local-only credentials / build output
+# secrets.h
+# .env
+# .venv/
+# __pycache__/
+# *.pyc
+# build/
+# *.o
+# *.elf
+# *.bin
+# .DS_Store
+

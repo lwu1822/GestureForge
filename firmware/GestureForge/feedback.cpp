@@ -97,7 +97,7 @@ void playHaptic(uint32_t now, HapticPattern pattern) {
         case HapticPattern::MOVEMENT: effect = 24; break; // sharp tick
         case HapticPattern::LIGHT: effect = 1; break;     // strong click (short)
         case HapticPattern::STRONG: effect = 47; break;   // buzz (finite)
-        case HapticPattern::COMBINED: effect = 10; break; // double click
+        case HapticPattern::COMBINED: effect = 47; break; // buzz
     }
     if (!effect) return;
     // Terminate sequence explicitly and clear stale slots; verify every write.

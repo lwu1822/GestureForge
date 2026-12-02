@@ -1,11 +1,18 @@
 // AI-implemented file by OpenAI Codex for GestureForge.
 export const ARENA = { width: 960, height: 530, playerY: 468, duration: 45 };
 
-const NORMAL_DELAY = 0.12;
+// const NORMAL_DELAY = 0.12;
 const RELEASE_TIME = 0.1;
 
+// export function resetSqueeze(round) {
+//   round.squeeze = { armed: false, released: 0, lightFor: 0 };
+// }
 export function resetSqueeze(round) {
-  round.squeeze = { armed: false, released: 0, lightFor: 0 };
+  round.squeeze = {
+    armed: false,
+    released: 0,
+    peak: "NONE"
+  };
 }
 
 export function createRound() {
@@ -28,7 +35,7 @@ export function createRound() {
 }
 
 function fire(round, strong) {
-  for (const direction of strong ? [-1, 0, 1] : [0]) {
+  for (const direction of strong ? [-0.8, -0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6, 0.8] : [0]) {
     round.pulses.push({
       x: round.playerX, y: ARENA.playerY - 25, vx: direction * 390, power: strong ? 2 : 1,
     });
@@ -38,28 +45,69 @@ function fire(round, strong) {
   resetSqueeze(round);
 }
 
+// function updateSqueeze(round, squeeze, dt) {
+//   const trigger = round.squeeze;
+//   if (squeeze === "NONE") {
+//     if (trigger.armed && trigger.lightFor > 0) {
+//       fire(round, false);
+//       return;
+//     }
+//     trigger.released += dt;
+//     trigger.lightFor = 0;
+//     if (trigger.released >= RELEASE_TIME) trigger.armed = true;
+//     return;
+//   }
+//   trigger.released = 0;
+//   if (!trigger.armed) return;
+
+//   if (squeeze === "STRONG") {
+//     fire(round, true);
+//   } else if (squeeze === "LIGHT") {
+//     trigger.lightFor += dt;
+//     if (trigger.lightFor >= NORMAL_DELAY) fire(round, false);
+//   }
+// }
+
 function updateSqueeze(round, squeeze, dt) {
   const trigger = round.squeeze;
+
+  // Confirm that the player has released the squeeze.
   if (squeeze === "NONE") {
-    if (trigger.armed && trigger.lightFor > 0) {
-      fire(round, false);
-      return;
+    trigger.released = Math.min(
+      RELEASE_TIME,
+      trigger.released + dt
+    );
+
+    // Ignore brief pressure dropouts.
+    if (trigger.released < RELEASE_TIME) return;
+
+    // Fire once, using the highest recorded category.
+    if (trigger.armed && trigger.peak !== "NONE") {
+      fire(round, trigger.peak === "STRONG");
     }
-    trigger.released += dt;
-    trigger.lightFor = 0;
-    if (trigger.released >= RELEASE_TIME) trigger.armed = true;
+
+    // Ready for the next physical squeeze.
+    round.squeeze.armed = true;
+    round.squeeze.released = RELEASE_TIME;
     return;
   }
+
   trigger.released = 0;
+
+  // Require a confirmed release before accepting a press.
   if (!trigger.armed) return;
 
+  // Upgrade the stored category, but never downgrade it.
   if (squeeze === "STRONG") {
-    fire(round, true);
-  } else if (squeeze === "LIGHT") {
-    trigger.lightFor += dt;
-    if (trigger.lightFor >= NORMAL_DELAY) fire(round, false);
+    trigger.peak = "STRONG";
+  } else if (
+    squeeze === "LIGHT" &&
+    trigger.peak === "NONE"
+  ) {
+    trigger.peak = "LIGHT";
   }
 }
+
 
 function spawnTarget(round, random, difficulty) {
   round.spawnCount += 1;

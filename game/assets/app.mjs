@@ -2,6 +2,7 @@
 import { advanceRound, createRound, resetSqueeze } from "./arena.mjs";
 import { CALIBRATION_ERRORS, CALIBRATION_STEPS, Simulator, calibrationStep } from "./controller.mjs";
 import { createRenderer } from "./render.mjs";
+import { FeedbackOutput } from "./feedback-output.mjs";
 
 const el = (id) => document.getElementById(id);
 const canvas = el("arena");
@@ -32,6 +33,10 @@ let lastSampleAt = 0;
 let requestAt = null;
 let estimatedStart = null;
 let calibrationNotice = "";
+const feedbackOutput = new FeedbackOutput({
+  panel: el("feedback-output-panel"), haptic: el("output-haptic"),
+  audio: el("output-audio"), status: el("output-status"), socket: () => socket,
+});
 
 function text(id, value) {
   const element = el(id);
@@ -68,6 +73,7 @@ function connect() {
     const message = JSON.parse(data);
     if (message.type === "controller") {
       latestSample = message.connected ? message.sample : null;
+      feedbackOutput.observe(latestSample);
       lastSampleAt = performance.now();
       if (!latestSample || latestSample.calibrated || latestSample.calibration_phase === "FAILED") {
         estimatedStart = null;
@@ -84,6 +90,7 @@ function connect() {
   connection.addEventListener("close", () => {
     if (socket !== connection) return;
     socket = null;
+    feedbackOutput.reset();
     latestSample = null;
     estimatedStart = null;
     requestAt = null;
@@ -96,6 +103,7 @@ function selectSource(next) {
   pause("Input source changed.");
   clearControls();
   source = next;
+  feedbackOutput.reset();
   latestSample = null;
   requestAt = null;
   estimatedStart = null;
@@ -274,6 +282,7 @@ window.addEventListener("blur", clearControls);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
   clearControls();
+  feedbackOutput.stop();
   pause("The game tab was hidden.");
 });
 for (const button of controlButtons) {
@@ -306,6 +315,7 @@ function frame(now) {
   draw(round, roundStatus === "ready");
   roundPanel(sample);
   controllerPanel(sample);
+  feedbackOutput.render(source, sample, now);
   calibrationPanel(sample, now);
   for (const button of controlButtons) button.dataset.active = Boolean(active[button.dataset.control]);
   requestAnimationFrame(frame);

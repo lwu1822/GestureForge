@@ -8,6 +8,9 @@ constexpr uint8_t STATUS=0x00, MODE=0x01, LIBRARY=0x03, SEQ=0x04,
                   GO=0x0C, CLAMP=0x17, FEEDBACK=0x1A, CONTROL3=0x1D;
 bool ready = false, playing = false, fault = false;
 uint32_t started = 0, lastPoll = 0;
+OutputMode selectedOutput = GF::motorEnabled ? OutputMode::HAPTIC : OutputMode::AUDIO;
+uint32_t eventId = 0, eventMs = 0;
+const char* eventName = nullptr;
 
 bool writeReg(uint8_t reg, uint8_t value) {
     Wire.beginTransmission(GF::hapticAddress);
@@ -31,6 +34,7 @@ void latchFault() {
     // if the stop command cannot reach the driver. No automatic retry/play.
     if (ready || playing) writeReg(GO, 0);
     ready = false; playing = false; fault = true;
+    selectedOutput = OutputMode::AUDIO; eventName = nullptr;
 }
 bool configurationOK() {
     // Recheck before GO, including after possible intermittent power loss.
@@ -73,6 +77,7 @@ void initializeFeedback() {
     }
     setRgb(false, false, false);
     initHaptic();
+    if (!ready) selectedOutput = OutputMode::AUDIO;
 }
 bool hapticReady() { return ready; }
 const char* hapticStatus() {
@@ -81,12 +86,38 @@ const char* hapticStatus() {
     return ready ? "OK" : "OFF";
 }
 void stopFeedback() {
+    eventName = nullptr;
     if (!playing) return;
     playing = false;
-    if (ready && !writeReg(GO, 0)) { ready = false; fault = true; }
+    if (ready && !writeReg(GO, 0)) { ready = false; fault = true; selectedOutput = OutputMode::AUDIO; }
+}
+OutputMode outputMode() { return selectedOutput; }
+const char* outputModeName() { return selectedOutput == OutputMode::AUDIO ? "AUDIO" : "HAPTIC"; }
+uint32_t feedbackEventId() { return eventId; }
+uint32_t feedbackEventMs() { return eventMs; }
+const char* feedbackEventName() { return eventName; }
+void setOutputMode(OutputMode mode) {
+    if (mode == selectedOutput) return; // idempotent UDP retries
+    if (mode == OutputMode::HAPTIC && !ready) return;
+    stopFeedback();
+    if (mode == OutputMode::HAPTIC && !ready) return;
+    selectedOutput = mode;
+    eventName = nullptr; // never replay a cue from the previous mode
+}
+void playFeedback(uint32_t now, HapticPattern pattern) {
+    if (selectedOutput == OutputMode::HAPTIC) { playHaptic(now, pattern); return; }
+    switch (pattern) {
+        case HapticPattern::MOVEMENT: eventName = "MOVEMENT"; break;
+        case HapticPattern::LIGHT: eventName = "LIGHT"; break;
+        case HapticPattern::STRONG: eventName = "STRONG"; break;
+        case HapticPattern::COMBINED: eventName = "COMBINED"; break;
+        default: return;
+    }
+    eventMs = now;
+    ++eventId;
 }
 void playHaptic(uint32_t now, HapticPattern pattern) {
-    if (!ready) return;
+    if (selectedOutput != OutputMode::HAPTIC || !ready) return;
     // Movement must not interrupt an attack effect; attacks can preempt movement.
     if (playing && pattern == HapticPattern::MOVEMENT) return;
     stopFeedback();
@@ -109,8 +140,8 @@ void playHaptic(uint32_t now, HapticPattern pattern) {
     playing = true; started = lastPoll = now;
 }
 void pulseFeedback(uint32_t now, Squeeze kind) {
-    if (kind == Squeeze::LIGHT) playHaptic(now, HapticPattern::LIGHT);
-    else if (kind == Squeeze::STRONG) playHaptic(now, HapticPattern::STRONG);
+    if (kind == Squeeze::LIGHT) playFeedback(now, HapticPattern::LIGHT);
+    else if (kind == Squeeze::STRONG) playFeedback(now, HapticPattern::STRONG);
 }
 void serviceHaptic(uint32_t now) {
     if (!ready || !playing) return;

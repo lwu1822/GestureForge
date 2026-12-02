@@ -128,12 +128,12 @@ void processSample(const SensorData& data) {
             if (gated.completed != Squeeze::NONE) {
                 if (gated.completed == Squeeze::STRONG &&
                     (combinedSqueeze || result.motion != Motion::NEUTRAL))
-                    playHaptic(now, HapticPattern::COMBINED);
+                    playFeedback(now, HapticPattern::COMBINED);
                 else pulseFeedback(now, gated.completed);
                 combinedSqueeze = false;
             } else if (wasReady && previousMotion == Motion::NEUTRAL &&
                        result.motion != Motion::NEUTRAL && gated.held == Squeeze::NONE) {
-                playHaptic(now, HapticPattern::MOVEMENT);
+                playFeedback(now, HapticPattern::MOVEMENT);
             }
             if (gated.held == Squeeze::NONE) combinedSqueeze = false;
         } else combinedSqueeze = false;
@@ -164,6 +164,10 @@ void serialCommands() {
         if (c == 'C' || c == 'c') startCalibration();
         else if (c == 'X' || c == 'x') {
             inhibit(); initializeCalibration(); mode = Mode::WAITING; failure = nullptr;
+        } else if (c == 'A' || c == 'a') {
+            setOutputMode(OutputMode::AUDIO); Serial.println(outputModeName());
+        } else if (c == 'V' || c == 'v') {
+            setOutputMode(OutputMode::HAPTIC); Serial.println(outputModeName());
         } else if (c == 'T' || c == 't') {
             if (csv) continue; // leave diagnostic recording first
             // RGB-only offline test; no motor activation.
@@ -174,6 +178,7 @@ void serialCommands() {
             return;
         } else if (c == 'H' || c == 'h') {
             if (csv) continue;
+            if (outputMode() != OutputMode::HAPTIC) { Serial.println("Select Haptic on the website before H test."); continue; }
             if (!hapticReady()) { Serial.print("HAPTIC="); Serial.println(hapticStatus()); continue; }
             if (mode == Mode::CALIBRATING) failCalibration("INSUFFICIENT_SAMPLES");
             inhibit();
@@ -200,6 +205,7 @@ void diagnostic(uint32_t now) {
     // Serial.print(WiFi.localIP());
 
     Serial.print(" HAPTIC="); Serial.print(hapticStatus());
+    Serial.print(" OUTPUT="); Serial.print(outputModeName());
     Serial.print(" ADC="); Serial.print(lastRawPressure());
     Serial.print(" FSR="); Serial.print(sample.pressure, 3);
     Serial.print(" ax="); Serial.print(sample.ax, 3);
@@ -214,7 +220,7 @@ void controllerSetup() {
     Serial.begin(115200);
     initializeFeedback(); initializeCalibration();
     imuReady = initializeSensors(); initializeNetwork();
-    Serial.println("GestureForge: C=calibrate, X=cancel, D=toggle CSV, T=RGB test, H=haptic test");
+    Serial.println("GestureForge: C=calibrate, X=cancel, D=toggle CSV, T=RGB test, H=haptic test, A=audio, V=haptic");
 }
 void controllerLoop() {
     uint32_t now = millis();

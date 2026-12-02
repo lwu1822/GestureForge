@@ -5,6 +5,7 @@
 #include <cstring>
 #include "config.h"
 #include "network.h"
+#include "feedback.h"
 #if defined(__has_include)
 #  if __has_include("secrets.h")
 #    include "secrets.h"
@@ -119,9 +120,14 @@ if (!online && (!attempted ||
         if (n != size || n <= 0) continue;
         packet[n] = '\0';
         JsonDocument doc;
-        if (!deserializeJson(doc, packet, static_cast<size_t>(n)) && doc.is<JsonObject>() &&
-            doc["command"].is<const char*>() && std::strcmp(doc["command"].as<const char*>(), "CALIBRATE") == 0) {
-            requested = true;
+        if (deserializeJson(doc, packet, static_cast<size_t>(n)) || !doc.is<JsonObject>() ||
+            !doc["command"].is<const char*>()) continue;
+        const char* command = doc["command"].as<const char*>();
+        if (std::strcmp(command, "CALIBRATE") == 0) requested = true;
+        else if (std::strcmp(command, "SET_FEEDBACK_OUTPUT") == 0 && doc["mode"].is<const char*>()) {
+            const char* mode = doc["mode"].as<const char*>();
+            if (std::strcmp(mode, "AUDIO") == 0) setOutputMode(OutputMode::AUDIO);
+            else if (std::strcmp(mode, "HAPTIC") == 0) setOutputMode(OutputMode::HAPTIC);
         }
     }
 }
@@ -136,6 +142,13 @@ bool sendState(uint32_t timestamp, const GestureResult& result, bool calibrated,
     doc["motion"] = calibrated ? motionName(result.motion) : "NEUTRAL";
     doc["squeeze"] = calibrated ? squeezeName(result.squeeze) : "NONE";
     doc["calibrated"] = calibrated;
+    doc["feedback_output"] = outputModeName();
+    doc["haptic_status"] = hapticStatus();
+    doc["feedback_event_id"] = feedbackEventId();
+    if (calibrated && feedbackEventName() && timestamp - feedbackEventMs() <= 500u) {
+        doc["feedback_event"] = feedbackEventName();
+        doc["feedback_event_ms"] = feedbackEventMs();
+    }
     if (phase) doc["calibration_phase"] = phase;
     if (error) doc["calibration_error"] = error;
     char packet[GF::maxPacket + 1];

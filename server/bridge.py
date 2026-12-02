@@ -46,6 +46,19 @@ def decode_telemetry(data: bytes) -> dict | None:
     for field, values in (("calibration_phase", PHASES), ("calibration_error", ERRORS)):
         if packet.get(field) in values:
             sample[field] = packet[field]
+    # Optional extension; old firmware/simulator remains valid.
+    if packet.get("feedback_output") in ("HAPTIC", "AUDIO"):
+        sample["feedback_output"] = packet["feedback_output"]
+        if packet.get("haptic_status") in ("OK", "OFF", "FAULT", "DISABLED"):
+            sample["haptic_status"] = packet["haptic_status"]
+        event_id = packet.get("feedback_event_id")
+        if type(event_id) is int and 0 <= event_id <= TIMESTAMP_MASK:
+            sample["feedback_event_id"] = event_id
+            event_ms = packet.get("feedback_event_ms")
+            if (packet.get("feedback_event") in ("MOVEMENT", "LIGHT", "STRONG", "COMBINED")
+                    and type(event_ms) is int and 0 <= event_ms <= TIMESTAMP_MASK):
+                sample["feedback_event"] = packet["feedback_event"]
+                sample["feedback_event_ms"] = event_ms
     return sample
 
 
@@ -108,6 +121,19 @@ class ControllerBridge(asyncio.DatagramProtocol):
         self.subscribers.add(inbox)
         return inbox
 
+    def request_feedback_output(self, mode):
+        if mode not in ("HAPTIC", "AUDIO") or self.peer is None or self.transport is None:
+            return False
+        if not self.sample or self.sample.get("feedback_output") not in ("HAPTIC", "AUDIO"):
+            return False
+        if mode == "HAPTIC" and self.sample.get("haptic_status") != "OK":
+            return False
+        address = self.peer
+        if self.command_port is not None:
+            address = (address[0], self.command_port, *address[2:])
+        self.transport.sendto(json.dumps({"command": "SET_FEEDBACK_OUTPUT", "mode": mode}).encode(), address)
+        return True
+
     def request_calibration(self):
         if self.peer is None or self.transport is None:
             return False
@@ -156,6 +182,9 @@ async def websocket(request):
             if isinstance(command, dict) and command.get("type") == "calibrate":
                 sent = bridge.request_calibration()
                 await socket.send_json({"type": "calibration", "sent": sent})
+            elif isinstance(command, dict) and command.get("type") == "feedback_output":
+                sent = bridge.request_feedback_output(command.get("mode"))
+                await socket.send_json({"type": "feedback_output", "sent": sent})
     finally:
         clients.discard(socket)
         bridge.subscribers.discard(inbox)

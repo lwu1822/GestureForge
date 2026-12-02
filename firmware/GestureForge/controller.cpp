@@ -132,8 +132,8 @@ void processSample(const SensorData& data) {
     if (sendState(now, result, ready, statusPhase(), failure)) ++sentPackets;
 }
 FeedbackMode feedbackMode() {
-    if (!imuReady || stale || mode == Mode::FAILED) return FeedbackMode::ERROR;
     if (!networkReady()) return FeedbackMode::OFFLINE;
+    if (!imuReady || stale || mode == Mode::FAILED) return FeedbackMode::ERROR;
     if (mode == Mode::CALIBRATING) return FeedbackMode::CALIBRATING;
     if (mode == Mode::COMPLETE && gameReady && !csv) return FeedbackMode::READY;
     return FeedbackMode::WAITING;
@@ -151,7 +151,7 @@ void serialCommands() {
             // enabled in config.h after the circuit has been verified.
             if (mode == Mode::CALIBRATING) failCalibration("INSUFFICIENT_SAMPLES");
             inhibit();
-            if (!csv) Serial.println("Feedback test: short pulse; gameplay inhibited");
+            if (!csv) Serial.println("Feedback test: red, yellow, green, blue, off; gameplay inhibited");
             testStarted = millis(); feedbackTest = true;
             pulseFeedback(testStarted, Squeeze::LIGHT);
             return;
@@ -186,9 +186,10 @@ void controllerSetup() {
 void controllerLoop() {
     uint32_t now = millis();
     if (feedbackTest) {
-        // Avoid network/IMU/serial work during the manual motor test.
-        updateFeedback(now, FeedbackMode::READY);
-        if (now - testStarted < 700u) return;
+        // Avoid network/IMU/serial work during the manual feedback test.
+        const uint32_t elapsed = now - testStarted;
+        updateFeedbackTest(now, elapsed);
+        if (elapsed < GF::feedbackTestMs) return;
         stopFeedback(); feedbackTest = false;
         inhibit();
         return;

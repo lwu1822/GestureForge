@@ -8,7 +8,7 @@ GestureForge combines grip pressure and motion to let players control a game thr
 
 ## Physical prototype
 
-![GestureForge breadboard prototype with an Arduino Nano 33 IoT, force-sensitive resistor, RGB LED, haptic driver and coin vibration motor](docs/images/hardware-setup.jpg)
+![GestureForge breadboard prototype with an Arduino Nano 33 IoT, force-sensitive resistor, RGB LED, haptic driver and coin vibration motor](docs/hardware-setup.jpg)
 
 *Actual breadboard prototype, December 2026. Left: haptic driver and coin motor, plus the illuminated RGB LED; center: USB-powered Nano 33 IoT; right: FSR and voltage-divider circuit. The onboard IMU measures motion. The photograph documents physical assembly, not proof of electrical safety or successful end-to-end gameplay.*
 

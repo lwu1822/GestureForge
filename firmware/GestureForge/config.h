@@ -7,7 +7,7 @@ constexpr uint8_t ledGreenPin = 9;
 constexpr uint8_t ledBluePin = 10;
 constexpr bool externalLedEnabled = true; // Common-cathode RGB, active HIGH
 constexpr uint32_t feedbackTestMs = 2200;
-constexpr bool motorEnabled = false;
+constexpr bool motorEnabled = true;
 // Enable only after verifying stable I2C, motor ratings and supply capacity.
 constexpr uint8_t hapticAddress = 0x5A;
 constexpr uint8_t hapticLibrary = 2; // ERM library B, provisional for this motor

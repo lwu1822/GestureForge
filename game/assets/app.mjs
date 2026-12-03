@@ -1,6 +1,6 @@
 // AI-implemented file by OpenAI Codex for GestureForge.
-import { advanceRound, createRound, resetSqueeze } from "./arena.mjs";
-import { CALIBRATION_ERRORS, CALIBRATION_STEPS, Simulator, calibrationStep } from "./controller.mjs";
+import { advanceRound, createRound, fireAttack } from "./arena.mjs";
+import { CALIBRATION_STEPS, ControllerInput, Simulator, calibrationStep } from "./controller.mjs";
 import { createRenderer } from "./render.mjs";
 import { FeedbackOutput } from "./feedback-output.mjs";
 
@@ -8,6 +8,7 @@ const el = (id) => document.getElementById(id);
 const canvas = el("arena");
 const draw = createRenderer(canvas);
 const simulator = new Simulator();
+const controller = new ControllerInput();
 const controlButtons = [...document.querySelectorAll("[data-control]")];
 const keyActions = {
   KeyA: "left", ArrowLeft: "left", KeyD: "right", ArrowRight: "right",
@@ -28,10 +29,8 @@ let roundStatus = "ready";
 let pauseReason = "";
 let socket = null;
 let reconnectTimer;
-let latestSample = null;
-let lastSampleAt = 0;
-let requestAt = null;
-let estimatedStart = null;
+let syncId = 0;
+let inputNotice = "";
 let calibrationNotice = "";
 const feedbackOutput = new FeedbackOutput({
   panel: el("feedback-output-panel"), haptic: el("output-haptic"),
@@ -54,13 +53,27 @@ function controls() {
 function clearControls() {
   pressedKeys.clear();
   pressedPointers.clear();
+  simulator.cancel();
 }
 
 function pause(reason) {
+  controller.stop(reason);
+  clearControls();
   if (roundStatus !== "running") return;
   roundStatus = "paused";
   pauseReason = reason;
-  resetSqueeze(round);
+}
+
+function activateRound() {
+  clearControls();
+  if (roundStatus !== "paused") round = createRound();
+  roundStatus = "running";
+  inputNotice = "";
+  if (source === "simulator") {
+    simulator.reset();
+    simulator.update(performance.now(), controls(), true);
+  }
+  canvas.focus({ preventScroll: true });
 }
 
 function connect() {
@@ -68,6 +81,9 @@ function connect() {
   endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
   const connection = new WebSocket(endpoint);
   socket = connection;
+  connection.addEventListener("open", () => {
+    if (socket === connection) inputNotice = "";
+  });
   connection.addEventListener("message", ({ data }) => {
     if (socket !== connection) return;
     const message = JSON.parse(data);
@@ -83,11 +99,11 @@ function connect() {
         requestAt = null;
       }
     } else if (message.type === "calibration" && !message.sent) {
-      requestAt = null;
-      calibrationNotice = "The bridge has no active controller. Check the UDP connection and retry.";
+      calibrationNotice = "Real controller calibration is not implemented yet.";
+      pause(calibrationNotice);
     }
   });
-  connection.addEventListener("close", () => {
+  connection.addEventListener("close", (event) => {
     if (socket !== connection) return;
     socket = null;
     feedbackOutput.reset();
@@ -113,51 +129,52 @@ function selectSource(next) {
   el("sim-controls").hidden = next !== "simulator";
   el("hardware-controls").hidden = next !== "controller";
   clearTimeout(reconnectTimer);
-  if (next === "controller") {
-    connect();
-  } else if (socket) {
+  if (socket) {
     const connection = socket;
     socket = null;
     connection.close();
   }
+  if (next === "controller") connect();
 }
 
 function currentSample(now, active = controls()) {
   if (source === "simulator") return simulator.sample(now, active);
-  return now - lastSampleAt <= 1200 ? latestSample : null;
+  return controller.sample(now);
 }
 
 function inputReady(sample) {
-  return Boolean(sample?.calibrated && requestAt === null);
+  return Boolean(sample?.calibrated && (source === "simulator" || controller.ready(performance.now())));
 }
 
 function startCalibration() {
   const now = performance.now();
-  if (source === "simulator") {
-    simulator.calibrate(now);
-    canvas.focus({ preventScroll: true });
-  } else if (socket?.readyState === WebSocket.OPEN && currentSample(now)) {
-    requestAt = now;
-    estimatedStart = null;
-    calibrationNotice = "";
-    socket.send(JSON.stringify({ type: "calibrate" }));
-  } else {
+  pause("Calibration started.");
+  if (source !== "simulator") {
+    calibrationNotice = "Real controller calibration is not implemented yet.";
     return;
   }
-  pause("Calibration started.");
+  simulator.calibrate(now);
+  canvas.focus({ preventScroll: true });
 }
 
 function controllerPanel(sample) {
   let connectionText = "Simulator ready";
   let connectionState = "ready";
-  let hint = "Use your keyboard or hold the buttons below the range.";
+  let hint = "Hold to move. Press and release Space or Shift to attack.";
   if (source === "controller" && sample) {
-    connectionText = "Controller connected";
-    hint = "Receiving live tilt and squeeze data from the controller.";
+    connectionText = sample.calibrated ? "Controller ready" : "Controller not ready";
+    connectionState = sample.calibrated ? "ready" : "busy";
+    hint = sample.calibrated
+      ? "Bridge connected. Tilt to move; release a squeeze to attack."
+      : "Bridge connected. Controller reports uncalibrated or invalid sensor data.";
   } else if (source === "controller" && socket?.readyState === WebSocket.OPEN) {
-    connectionText = "Waiting for controller";
+    connectionText = "Controller disconnected";
     connectionState = "busy";
-    hint = "Send controller packets to the bridge’s UDP port.";
+    hint = "Bridge connected, but no fresh controller state within 250 ms.";
+  } else if (source === "controller" && socket?.readyState === WebSocket.CONNECTING) {
+    connectionText = "Bridge connecting";
+    connectionState = "busy";
+    hint = "Connecting to the backend WebSocket.";
   } else if (source === "controller") {
     connectionText = "Bridge offline";
     connectionState = "offline";
@@ -165,7 +182,7 @@ function controllerPanel(sample) {
   }
   el("connection").dataset.state = connectionState;
   text("connection", connectionText);
-  text("source-hint", hint);
+  text("source-hint", inputNotice || hint);
   const tilt = Math.round((sample?.tilt ?? 0) * 100);
   const pressure = Math.round((sample?.pressure ?? 0) * 100);
   text("motion-value", ({ LEFT: "Left", RIGHT: "Right", NEUTRAL: "Neutral" })[sample?.motion] ?? "—");
@@ -179,38 +196,24 @@ function controllerPanel(sample) {
 }
 
 function calibrationPanel(sample, now) {
-  let badge = "Ready";
+  let badge = "Practice";
   let badgeState = "ready";
   let prompt = source === "simulator"
-    ? "Practice the five controller poses in simulator mode."
-    : "Release your squeeze and return to neutral before you play.";
+    ? "Timed practice only; no physical controller calibration is performed."
+    : "Real controller calibration is not implemented yet. Use a pre-calibrated controller or the Python --calibrated test fixture.";
   let pose = "";
   let step = -1;
-  if (!sample) {
-    badge = "Offline";
+  if (source === "controller") {
+    badge = "Unavailable";
     badgeState = "";
-    prompt = "Connect a controller to start calibration.";
-  } else if (requestAt !== null) {
-    badge = "Waiting";
-    badgeState = "busy";
-    prompt = "Waiting for the controller to begin calibration.";
-  } else if (sample.calibration_phase === "FAILED") {
-    badge = "Retry";
-    badgeState = "error";
-    prompt = CALIBRATION_ERRORS[sample.calibration_error] ?? "Calibration failed. Restart and repeat each hold.";
   } else if (!sample.calibrated) {
-    badge = "In progress";
+    badge = "Practice only";
     badgeState = "busy";
-    step = calibrationStep(sample.calibration_phase, estimatedStart === null ? null : now - estimatedStart);
+    step = calibrationStep(sample.calibration_phase);
     if (step >= 0) {
       const stage = CALIBRATION_STEPS[step];
       pose = stage.title;
-      prompt = source === "simulator" ? stage.keys : stage.prompt;
-      if (!sample.calibration_phase) prompt += " Timed estimate.";
-    } else {
-      prompt = estimatedStart === null
-        ? "The controller is calibrating. Restart here to follow the prompts."
-        : "Waiting for the controller to finish calibration.";
+      prompt = `${stage.keys} Timed practice, not hardware calibration.`;
     }
   }
   if (calibrationNotice) {
@@ -229,9 +232,9 @@ function calibrationPanel(sample, now) {
     if (index === step) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
   });
-  el("calibrate").disabled = !sample || requestAt !== null;
+  el("calibrate").disabled = source === "controller";
   text("calibrate", source === "simulator" && sample?.calibrated ? "Try calibration"
-    : step >= 0 ? "Restart calibration" : "Calibrate controller");
+    : step >= 0 ? "Restart practice" : "Controller calibration unavailable");
 }
 
 function roundPanel(sample) {
@@ -241,7 +244,7 @@ function roundPanel(sample) {
   text("hits", round.hits);
   el("pause").disabled = roundStatus !== "running";
   el("overlay").hidden = roundStatus === "running";
-  el("play").disabled = !inputReady(sample);
+  el("play").disabled = !inputReady(sample) || Boolean(controller.waiting);
   let title = "Ready to play?";
   let description = "Line up your pulses as targets approach.";
   let action = "Start round";
@@ -253,6 +256,11 @@ function roundPanel(sample) {
     title = "Time’s up";
     description = `${round.hits} cleared · ${round.missed} missed · ${round.score} points`;
     action = "Play again";
+  }
+  if (controller.waiting) {
+    title = "Synchronizing input";
+    description = "Discarding inactive-round attacks before starting.";
+    action = "Synchronizing...";
   }
   if (!inputReady(sample)) description = sample ? "Finish calibration to play." : "Connect a controller or select Simulator.";
   text("round-title", title);
@@ -266,19 +274,32 @@ el("calibrate").addEventListener("click", startCalibration);
 el("pause").addEventListener("click", () => pause(""));
 el("play").addEventListener("click", () => {
   if (!inputReady(currentSample(performance.now()))) return;
-  if (roundStatus !== "paused") round = createRound();
-  roundStatus = "running";
-  canvas.focus({ preventScroll: true });
+  if (source === "simulator") activateRound();
+  else if (socket?.readyState === WebSocket.OPEN && !controller.waiting) {
+    const message = controller.begin(++syncId, performance.now());
+    socket.send(JSON.stringify(message));
+  }
 });
+
+function updateSimulator() {
+  if (source === "simulator") {
+    simulator.update(performance.now(), controls(), roundStatus === "running");
+  }
+}
 
 window.addEventListener("keydown", (event) => {
   if (source !== "simulator" || !keyActions[event.code] || event.ctrlKey || event.metaKey || event.altKey ||
       event.target.closest?.("button, input, select, textarea, [contenteditable]")) return;
   event.preventDefault();
+  if (event.repeat) return;
   pressedKeys.add(event.code);
+  updateSimulator();
 });
-window.addEventListener("keyup", (event) => pressedKeys.delete(event.code));
-window.addEventListener("blur", clearControls);
+window.addEventListener("keyup", (event) => {
+  pressedKeys.delete(event.code);
+  updateSimulator();
+});
+window.addEventListener("blur", () => pause("Window focus lost."));
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) return;
   clearControls();
@@ -291,9 +312,18 @@ for (const button of controlButtons) {
     if (event.button !== 0) return;
     button.setPointerCapture(event.pointerId);
     pressedPointers.set(event.pointerId, button.dataset.control);
+    updateSimulator();
   });
-  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
-    button.addEventListener(name, (event) => pressedPointers.delete(event.pointerId));
+  button.addEventListener("pointerup", (event) => {
+    if (!pressedPointers.delete(event.pointerId)) return;
+    updateSimulator();
+  });
+  for (const name of ["pointercancel", "lostpointercapture"]) {
+    button.addEventListener(name, (event) => {
+      if (!pressedPointers.delete(event.pointerId)) return;
+      simulator.cancel();
+      updateSimulator();
+    });
   }
 }
 
@@ -301,16 +331,29 @@ let previous = performance.now();
 function frame(now) {
   const dt = Math.max(0, Math.min(0.05, (now - previous) / 1000));
   previous = now;
-  if (requestAt !== null && now - requestAt > 3000) {
-    requestAt = null;
-    calibrationNotice = "The controller did not report calibration. Check its command port and retry.";
+  if (controller.waiting && now - controller.waiting.at >= 1500) {
+    controller.stop("Input synchronization timed out.");
+    inputNotice = "Input synchronization timed out. Check the bridge and try again.";
   }
   const active = controls();
-  const sample = currentSample(now, active);
+  const sample = source === "simulator"
+    ? simulator.update(now, active, roundStatus === "running") : currentSample(now, active);
   if (roundStatus === "running") {
-    if (!inputReady(sample)) pause(sample ? "Calibration started." : "Controller connection lost.");
-    else advanceRound(round, sample, dt);
-    if (round.remaining <= 0) roundStatus = "finished";
+    if (!inputReady(sample) || (source === "controller" && !controller.playing)) {
+      pause(controller.reason || (sample ? "Calibration started." : "Controller connection lost."));
+    } else {
+      const input = source === "simulator" ? simulator : controller;
+      const actions = input.drain(now);
+      if (input.attacks.error) pause(input.attacks.error);
+      else {
+        advanceRound(round, sample, dt);
+        for (const action of actions) fireAttack(round, action);
+      }
+    }
+    if (round.remaining <= 0) {
+      pause("");
+      roundStatus = "finished";
+    }
   }
   draw(round, roundStatus === "ready");
   roundPanel(sample);

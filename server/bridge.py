@@ -3,9 +3,16 @@ import argparse
 import asyncio
 import contextlib
 import json
+import logging
+import socket
+import time
+from collections import deque
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
+
+from server.protocol import UINT32_MAX, decode_packet
+
 
 GAME = Path(__file__).resolve().parents[1] / "game"
 MAX_DATAGRAM = 1024
@@ -63,11 +70,24 @@ def decode_telemetry(data: bytes) -> dict | None:
 
 
 class ControllerBridge(asyncio.DatagramProtocol):
-    def __init__(self, stale_after: float, command_port: int | None):
+    def __init__(
+        self, stale_after=STALE_AFTER, command_port=COMMAND_PORT, *,
+        event_buffer_size=EVENT_BUFFER_SIZE, clock=time.monotonic,
+    ):
+        if stale_after <= 0 or event_buffer_size < 1:
+            raise ValueError("Timeout and event buffer size must be positive")
         self.stale_after = stale_after
         self.command_port = command_port
+        self.event_buffer_size = event_buffer_size
+        self.clock = clock
         self.transport = None
         self.peer = None
+        self.session_id = None
+        self.retired_sessions = set()
+        self.last_seq = None
+        self.last_state_at = None
+        self.baselines = None
+        self.input_epoch = 0
         self.sample = None
         self.expiry = None
         self.subscribers = set()
@@ -80,44 +100,123 @@ class ControllerBridge(asyncio.DatagramProtocol):
         self.expire_sample()
 
     def datagram_received(self, data, address):
-        if self.peer is not None and address != self.peer:
+        now = self.clock()
+        self.check_freshness(now)
+        packet = decode_packet(data)
+        if packet is None:
+            LOG.debug("Discarded invalid UDP packet from %s (%d bytes)", address, len(data))
             return
-        sample = decode_telemetry(data)
-        if sample is None:
+        if packet["type"] == "state":
+            self.accept_state(packet, address, now)
+        elif (
+            packet["session_id"] == self.session_id
+            and self.peer is not None and address[0] == self.peer[0]
+        ):
+            # Responses are not state and cannot establish a session or freshness.
+            self.publish_event({"type": "calibration_response", "message": packet})
+
+    def accept_state(self, sample, address, now):
+        session = sample["session_id"]
+        if session in self.retired_sessions:
             return
-        if self.sample is not None:
-            delta = (sample["timestamp"] - self.sample["timestamp"]) & TIMESTAMP_MASK
+        changed_session = session != self.session_id
+        if not changed_session and self.last_seq is not None:
+            delta = (sample["seq"] - self.last_seq) & UINT32_MAX
             if not 0 < delta < 1 << 31:
                 return
+
+        rebaseline = (
+            changed_session or self.sample is None or self.baselines is None
+            or not self.sample["calibrated"] or not sample["calibrated"]
+        )
+        counters = (sample["light_count"], sample["strong_count"])
+        boundary = (
+            changed_session or self.sample is None
+            or self.sample["calibrated"] != sample["calibrated"]
+        )
+        attacks = []
+        if not rebaseline:
+            deltas = tuple((new - old) & UINT32_MAX for new, old in zip(counters, self.baselines))
+            if any(delta > MAX_COUNTER_JUMP for delta in deltas):
+                boundary = True
+                LOG.warning("Resynchronizing implausible attack counters in session %s", session)
+            else:
+                for kind, baseline, delta in zip(("LIGHT", "STRONG"), self.baselines, deltas):
+                    for increment in range(1, delta + 1):
+                        attacks.append({
+                            "type": "attack", "session_id": session, "seq": sample["seq"],
+                            "attack": kind, "counter": (baseline + increment) & UINT32_MAX,
+                        })
+
+        if boundary:
+            self.input_epoch += 1
+        if changed_session:
+            if self.session_id is not None:
+                self.retired_sessions.add(self.session_id)
+            self.session_id = session
         self.peer = address
+        self.last_seq = sample["seq"]
+        self.last_state_at = now
+        self.baselines = counters
         self.sample = sample
         if self.expiry is not None:
             self.expiry.cancel()
-        self.expiry = asyncio.get_running_loop().call_later(self.stale_after, self.expire_sample)
+        self.expiry = asyncio.get_running_loop().call_later(self.stale_after, self.on_expiry)
         self.publish()
+        for attack in attacks:
+            self.publish_event(attack | {"input_epoch": self.input_epoch})
+
+    def check_freshness(self, now):
+        if self.sample is not None and now - self.last_state_at >= self.stale_after:
+            self.expire_sample()
+
+    def on_expiry(self):
+        self.expiry = None
+        self.check_freshness(self.clock())
+        if self.sample is not None:
+            remaining = self.stale_after - (self.clock() - self.last_state_at)
+            self.expiry = asyncio.get_running_loop().call_later(max(0, remaining), self.on_expiry)
 
     def expire_sample(self):
         if self.expiry is not None:
             self.expiry.cancel()
             self.expiry = None
-        self.peer = None
+        was_connected = self.sample is not None
         self.sample = None
-        self.publish()
+        self.baselines = None
+        # Keep session/sequence history so a duplicate cannot reconnect the board.
+        if was_connected:
+            self.input_epoch += 1
+            self.publish()
+
+    @property
+    def command_address(self):
+        self.check_freshness(self.clock())
+        return (self.peer[0], self.command_port) if self.sample is not None else None
 
     def snapshot(self):
-        return {"type": "controller", "connected": self.sample is not None, "sample": self.sample}
+        self.check_freshness(self.clock())
+        connected = self.sample is not None
+        ready = connected and self.sample["calibrated"]
+        return {
+            "type": "controller", "connected": connected, "ready": ready,
+            "status": "ready" if ready else "uncalibrated" if connected else "disconnected",
+            "session_id": self.session_id, "sample": self.sample,
+            "input_epoch": self.input_epoch,
+        }
 
     def publish(self):
         update = self.snapshot()
         for inbox in self.subscribers:
-            # A stalled browser can catch up with the newest state.
-            if inbox.full():
-                inbox.get_nowait()
-            inbox.put_nowait(update)
+            inbox.put_state(update)
+
+    def publish_event(self, message):
+        for inbox in self.subscribers:
+            inbox.put_event(message)
 
     def subscribe(self):
-        inbox = asyncio.Queue(maxsize=1)
-        inbox.put_nowait(self.snapshot())
+        inbox = BrowserInbox(self.event_buffer_size)
+        inbox.put_state(self.snapshot())
         self.subscribers.add(inbox)
         return inbox
 
@@ -155,7 +254,10 @@ async def index(_request):
 async def forward_updates(socket, inbox):
     try:
         while True:
-            await socket.send_json(await inbox.get())
+            message = await inbox.get()
+            await asyncio.wait_for(socket.send_json(message), timeout=WS_SEND_TIMEOUT)
+    except (BufferError, TimeoutError):
+        await socket.close(code=1013, message=b"Event buffer overflow or slow client; reconnect")
     except ConnectionError:
         await socket.close()
 
@@ -199,18 +301,24 @@ async def close_clients(app):
         await socket.close(code=1001, message=b"Bridge stopped")
 
 
-def create_app(udp_host="0.0.0.0", udp_port=4210, *, command_port=None, stale_after=1.0):
-    bridge = ControllerBridge(stale_after, command_port)
+def create_app(
+    udp_host="0.0.0.0", udp_port=UDP_PORT, *, command_port=COMMAND_PORT,
+    stale_after=STALE_AFTER, event_buffer_size=EVENT_BUFFER_SIZE,
+):
+    bridge = ControllerBridge(stale_after, command_port, event_buffer_size=event_buffer_size)
 
     async def udp_endpoint(_app):
+        # asyncio reads whole UDP datagrams into a buffer larger than the UDP
+        # maximum, so protocol.py can reject >512 bytes instead of seeing truncation.
         transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-            lambda: bridge, local_addr=(udp_host, udp_port)
+            lambda: bridge, local_addr=(udp_host, udp_port), family=socket.AF_INET,
         )
         try:
             host, port = transport.get_extra_info("sockname")
             print(f"Controller UDP listening on {host}:{port}", flush=True)
             yield
         finally:
+            bridge.expire_sample()
             transport.close()
 
     app = web.Application()
@@ -236,8 +344,9 @@ def main():
     parser.add_argument("--http-host", default="127.0.0.1")
     parser.add_argument("--http-port", type=port_number, default=8080)
     parser.add_argument("--udp-host", default="0.0.0.0")
-    parser.add_argument("--udp-port", type=port_number, default=4210)
-    parser.add_argument("--command-port", type=port_number, help="Arduino UDP port for commands")
+    parser.add_argument("--udp-port", type=port_number, default=UDP_PORT)
+    parser.add_argument("--command-port", type=port_number, default=COMMAND_PORT,
+                        help="Arduino UDP port for commands (default: 5006)")
     args = parser.parse_args()
     app = create_app(args.udp_host, args.udp_port, command_port=args.command_port)
     web.run_app(app, host=args.http_host, port=args.http_port)

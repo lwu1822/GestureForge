@@ -19,7 +19,7 @@ export function resetSqueeze(round) {
 }
 
 export function createRound() {
-  const round = {
+  return {
     playerX: ARENA.width / 2,
     remaining: ARENA.duration,
     score: 0,
@@ -33,8 +33,6 @@ export function createRound() {
     bursts: [],
     flash: 0,
   };
-  resetSqueeze(round);
-  return round;
 }
 
 function fire(round, strong) {
@@ -205,7 +203,6 @@ round.playerX = Math.max(
     )
 );
   round.flash = Math.max(0, round.flash - step);
-  updateSqueeze(round, input.squeeze, step);
 
   const difficulty = 1 - round.remaining / ARENA.duration;
   round.nextTarget -= step;

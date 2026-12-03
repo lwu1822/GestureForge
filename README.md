@@ -193,7 +193,7 @@ GestureForge/
 ├── README.md
 ├── docs/
 │   ├── GestureForge_Interface_3_Wireless_Protocol.pdf
-│   └── images/hardware-setup.jpg
+│   └── hardware-setup.jpg
 ├── firmware/GestureForge/
 │   ├── GestureForge.ino           # Arduino entry point
 │   ├── config.h                   # Pins, timing, networking, feedback
